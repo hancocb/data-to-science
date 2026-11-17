@@ -8,10 +8,17 @@ type FilterSlider = {
   minThumb: number;
   maxThumb: number;
   unit: string;
+  step: number;
+  formatValue?: (value: number) => string;
   updateMinThumb: (value: number) => void;
   updateMaxThumb: (value: number) => void;
   values: number[];
 };
+
+function getDecimalPlaces(step: number): number {
+  const [, decimals = ''] = step.toString().split('.');
+  return decimals.length;
+}
 
 export default function FilterSlider({
   name,
@@ -19,12 +26,14 @@ export default function FilterSlider({
   minThumb,
   maxThumb,
   unit,
+  step,
+  formatValue = String,
   updateMinThumb,
   updateMaxThumb,
   values,
 }: FilterSlider) {
   function valuetext(value: number) {
-    return `${value} ${unit}`;
+    return `${formatValue(value)} ${unit}`;
   }
 
   const marks = (() => {
@@ -32,7 +41,7 @@ export default function FilterSlider({
 
     if (uniqueValues.length <= 10) {
       return uniqueValues.map((v) => ({
-        label: `${v} ${unit}`,
+        label: `${formatValue(v)} ${unit}`,
         value: v as number,
       }));
     }
@@ -55,13 +64,17 @@ export default function FilterSlider({
     }
 
     return selectedValues.map((v) => ({
-      label: `${v.toFixed(3)} ${unit}`,
+      label: `${formatValue(v)} ${unit}`,
       value: v,
     }));
   })();
 
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  // Snap bounds outward to the step so the end values stay selectable
+  const decimalPlaces = getDecimalPlaces(step);
+  const factor = 10 ** decimalPlaces;
+  const toSteps = (value: number) => Number((value * factor).toFixed(6));
+  const min = Math.floor(toSteps(Math.min(...values))) / factor;
+  const max = Math.ceil(toSteps(Math.max(...values))) / factor;
 
   return (
     <div className="flex justify-center h-52 p-2.5">
@@ -71,16 +84,18 @@ export default function FilterSlider({
         orientation="vertical"
         getAriaValueText={valuetext}
         defaultValue={[
-          parseFloat(minThumb.toFixed(3)),
-          parseFloat(maxThumb.toFixed(3)),
+          parseFloat(minThumb.toFixed(decimalPlaces)),
+          parseFloat(maxThumb.toFixed(decimalPlaces)),
         ]}
         marks={marks}
         min={min}
         max={max}
+        step={step}
         valueLabelDisplay="on"
+        valueLabelFormat={formatValue}
         value={[
-          parseFloat(minThumb.toFixed(3)),
-          parseFloat(maxThumb.toFixed(3)),
+          parseFloat(minThumb.toFixed(decimalPlaces)),
+          parseFloat(maxThumb.toFixed(decimalPlaces)),
         ]}
         onChange={(_, newValues) => {
           updateMinThumb(newValues[0]);
