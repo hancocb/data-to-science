@@ -1,19 +1,29 @@
-"""Vector tile requests sent to the running varnish service.
+"""Tile requests sent to the running varnish service.
 
 These exercise the checks in varnish/default.vcl itself, so they are skipped
 where the varnish service is not on the network.
 """
 
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
+from uuid import UUID
 
 import httpx
 
-from app.api.utils import get_tile_url_with_signed_payload
+from app.api.utils import (
+    get_signature_for_data_product,
+    get_tile_url_with_signed_payload,
+)
 from app.core.config import settings
+from app.core.security import sign_map_tile_payload
 from app.tests.conftest import pytest_requires_varnish
 
 VARNISH_BASE_URL = "http://varnish"
 LAYER_ID = "57WI-EOF_P4"
+# No such raster exists; titiler answers with an error, but only after varnish
+# has accepted the signature
+DATA_PRODUCT_ID = "8c1e5c43-2f0b-4a8e-9d6e-3b7f0a1c2d4e"
+RASTER_PATH = f"/static/projects/missing/{DATA_PRODUCT_ID}.tif"
+RASTER_TILE_PATH = "/cog/tiles/WebMercatorQuad/0/0/0"
 
 
 def signed_tile_request() -> tuple[str, dict[str, str]]:
@@ -29,6 +39,35 @@ def signed_tile_request() -> tuple[str, dict[str, str]]:
     path = tile_url.path.removeprefix("/mvt").format(z=0, x=0, y=0)
     values = dict(pair.split("=", 1) for pair in tile_url.query.split("&"))
     return path, values
+
+
+def raster_tile_values(secure: str, expires: int) -> dict[str, str]:
+    """Build the still-encoded query values of a raster tile request.
+
+    Args:
+        secure (str): Signature for the data product and raster path.
+        expires (int): Expiration timestamp of the signature.
+
+    Returns:
+        dict[str, str]: Query values in the order the frontend sends them.
+    """
+    return {
+        "url": quote_plus(RASTER_PATH),
+        "bidx": "1",
+        "dataProductId": DATA_PRODUCT_ID,
+        "expires": str(expires),
+        "secure": secure,
+    }
+
+
+def signed_raster_request() -> tuple[str, dict[str, str]]:
+    """Build a raster tile request signed as the backend signs a data product.
+
+    Returns:
+        tuple[str, dict[str, str]]: Tile path and the still-encoded query values.
+    """
+    secure, expires = get_signature_for_data_product(UUID(DATA_PRODUCT_ID), RASTER_PATH)
+    return RASTER_TILE_PATH, raster_tile_values(secure, expires)
 
 
 def get_tile(path: str, values: dict[str, str], prefix: str = "") -> httpx.Response:
@@ -111,6 +150,41 @@ def test_varnish_rejects_tampered_filter() -> None:
     """A filter for another layer does not match the original signature."""
     path, values = signed_tile_request()
     values["filter"] = values["filter"].replace(LAYER_ID, "anotherLayer")
+
+    response = get_tile(path, values)
+
+    assert response.status_code == 403
+    assert response.reason_phrase == "Invalid signature"
+
+
+@pytest_requires_varnish
+def test_varnish_accepts_signed_raster_tile_url() -> None:
+    """Varnish lets through a raster tile URL the backend signs."""
+    path, values = signed_raster_request()
+
+    response = get_tile(path, values)
+
+    assert response.status_code not in (400, 403)
+
+
+@pytest_requires_varnish
+def test_varnish_rejects_expired_raster_tile_url() -> None:
+    """A raster signature past its expiration is refused."""
+    secure, expires = sign_map_tile_payload(
+        DATA_PRODUCT_ID + quote_plus(RASTER_PATH), expiration=-10
+    )
+
+    response = get_tile(RASTER_TILE_PATH, raster_tile_values(secure, expires))
+
+    assert response.status_code == 403
+    assert response.reason_phrase == "URL expired"
+
+
+@pytest_requires_varnish
+def test_varnish_rejects_raster_signature_for_another_path() -> None:
+    """A raster signature cannot be reused to read another file."""
+    path, values = signed_raster_request()
+    values["url"] = quote_plus("/static/projects/missing/other.tif")
 
     response = get_tile(path, values)
 
